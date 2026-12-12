@@ -1,17 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
-import { useApolloClient } from '@apollo/client/react'
-import { gql } from '@apollo/client'
+import { useMemo } from 'react'
+import { useQuery } from '@apollo/client/react'
+import { titlesQuery } from '../graphql/queries.js'
 import MovieCard from './MovieCard.jsx'
-
-const SEARCH = gql`
-  query Search($title: String!) {
-    searchMovies(title: $title) {
-      id title releaseYear rating voteAverage popularity
-      genres { name }
-      actors { name character }
-    }
-  }
-`
+import MovieRow from './MovieRow.jsx'
 
 const POPULAR_TITLES = [
   'Avengers: Endgame',
@@ -72,7 +63,6 @@ const POPULAR_TITLES = [
   'Step Brothers',
   'The Hangover',
   '21 Jump Street',
-  'Deadpool',
   'Mean Girls',
 
   'Titanic',
@@ -93,53 +83,33 @@ const POPULAR_TITLES = [
   'Glass Onion: A Knives Out Mystery',
   'No Time to Die',
   'Doctor Strange in the Multiverse of Madness',
-];
+]
 
-// Horizontally scrollable row of hand-picked popular movies fetched by title from the API
+// All titles are looked up in one request instead of one request per title
+const POPULAR_QUERY = titlesQuery(POPULAR_TITLES)
+
+// A title search also matches sequels and unrelated movies that contain the words, so the
+// row keeps only the most popular results
+const ROW_LENGTH = 40
+
+// Row of hand-picked crowd favourites at the top of the home page
 export default function PopularRow() {
-  const client = useApolloClient()
-  const [movies, setMovies] = useState([])
-  const ref = useRef()
+  const { data } = useQuery(POPULAR_QUERY)
 
-  useEffect(() => {
-    async function load() {
-      // Search for all titles in parallel
-      const results = await Promise.all(
-        POPULAR_TITLES.map((title) =>
-          client.query({ query: SEARCH, variables: { title } }).catch(() => null)
-        )
-      )
-
-      // Combine all results, remove duplicates, sort by popularity
-      const seen = new Set()
-      const all = results
-        .flatMap((r) => r?.data?.searchMovies ?? [])
-        .filter((m) => !seen.has(m.id) && seen.add(m.id))
-        .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
-
-      setMovies(all)
-    }
-    load()
-  }, [client])
+  const movies = useMemo(() => {
+    const seen = new Set()
+    return Object.values(data ?? {})
+      .flat()
+      .filter((m) => m?.id != null && !seen.has(m.id) && seen.add(m.id))
+      .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
+      .slice(0, ROW_LENGTH)
+  }, [data])
 
   if (movies.length === 0) return null
 
   return (
-    <div className="mb-10 pt-8">
-      <h2 className="text-white font-semibold text-lg mb-3">Popular</h2>
-      <div className="relative group">
-        <button
-          onClick={() => ref.current.scrollBy({ left: -600, behavior: 'smooth' })}
-          className="absolute left-0 top-0 bottom-0 z-20 px-2 bg-gradient-to-r from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition text-white text-2xl"
-        >‹</button>
-        <div ref={ref} className="flex gap-3 overflow-x-auto pb-8" style={{ scrollbarWidth: 'none' }}>
-          {movies.map((m) => <MovieCard key={m.id} movie={m} />)}
-        </div>
-        <button
-          onClick={() => ref.current.scrollBy({ left: 600, behavior: 'smooth' })}
-          className="absolute right-0 top-0 bottom-0 z-20 px-2 bg-gradient-to-l from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition text-white text-2xl"
-        >›</button>
-      </div>
-    </div>
+    <MovieRow title="Popular">
+      {movies.map((m) => <MovieCard key={m.id} movie={m} />)}
+    </MovieRow>
   )
 }
