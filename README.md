@@ -1,4 +1,4 @@
-# Movie Browser
+# Reelbase
 
 A web app for exploring a catalogue of more than 16,000 movies: browse by genre, search by title, filter by year and rating, read the statistics and play an actor quiz. The app is the front end of a two-part project. The data comes from a [GraphQL API](https://github.com/WretenbergAnton/netflix-graphql-api) that I built first; this repository is the React app on top of it.
 
