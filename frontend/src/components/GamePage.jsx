@@ -1,284 +1,271 @@
-import { useState, useEffect } from 'react'
-import { useApolloClient } from '@apollo/client/react'
-import { gql } from '@apollo/client'
+import { useMemo, useState } from 'react'
+import { useQuery } from '@apollo/client/react'
+import { MOVIES_FOR_QUIZ } from '../graphql/queries.js'
 import { useTMDB } from '../hooks/useTMDB.js'
+import Poster from './Poster.jsx'
+import Icon from './Icon.jsx'
 
-const QUERY = gql`
-  query GameMovies($limit: Int, $offset: Int) {
-    movies(limit: $limit, offset: $offset) {
-      totalCount
-      movies { id title releaseYear popularity actors { name character } genres { name } }
-    }
+// The quiz draws from the first three pages of 1,000 movies
+const PAGE_SIZE = 1000
+// How many movies a round shows, and how many of them the actor can be in at most
+const OPTIONS = 4
+const MAX_CORRECT = 2
+
+// Returns a shuffled copy (Fisher–Yates)
+function shuffle(list) {
+  const copy = [...list]
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
   }
-`
+  return copy
+}
 
-const COLORS = ['#1a1a2e', '#16213e', '#0f3460', '#1b1b2f', '#192a56', '#2c3e50']
+const pickRandom = (list) => list[Math.floor(Math.random() * list.length)]
 
-// A single movie card shown as an answer option
-function MovieOption({ movie, state, onClick }) {
+// Look and wording for each state an answer can be in
+const STATES = {
+  default: { ring: 'ring-white/10', tint: '', badge: null },
+  selected: { ring: 'ring-2 ring-white', tint: 'bg-white/10', badge: null },
+  correct: { ring: 'ring-2 ring-emerald-400', tint: 'bg-emerald-400/25', badge: { icon: 'check', color: 'bg-emerald-400', text: 'correct' } },
+  wrong: { ring: 'ring-2 ring-red-400', tint: 'bg-red-400/25', badge: { icon: 'close', color: 'bg-red-400', text: 'wrong' } },
+  missed: { ring: 'ring-2 ring-amber-300', tint: 'bg-amber-300/20', badge: { icon: 'info', color: 'bg-amber-300', text: 'missed' } },
+}
+
+// A single movie poster shown as an answer option
+function MovieOption({ movie, state, onClick, disabled }) {
   const tmdb = useTMDB(movie.title, movie.releaseYear)
-
-  const border =
-    state === 'correct' ? '3px solid #4ade80' :
-    state === 'wrong'   ? '3px solid #f87171' :
-    state === 'missed'  ? '3px solid #facc15' :
-    state === 'selected'? '3px solid white'   : '3px solid transparent'
-
-  const overlay =
-    state === 'correct' ? 'rgba(74,222,128,0.25)' :
-    state === 'wrong'   ? 'rgba(248,113,113,0.25)' :
-    state === 'missed'  ? 'rgba(250,204,21,0.2)'   :
-    state === 'selected'? 'rgba(255,255,255,0.1)'  : null
-
-  const icon = state === 'correct' ? '✓' : state === 'wrong' ? '✗' : state === 'missed' ? '!' : null
+  const { ring, tint, badge } = STATES[state]
 
   return (
-    <div
+    <button
+      type="button"
       onClick={onClick}
-      className="relative rounded-xl overflow-hidden cursor-pointer transition-transform hover:scale-105 w-[130px] h-[195px] sm:w-[160px] sm:h-[240px]"
-      style={{ border, flexShrink: 0 }}
+      disabled={disabled}
+      aria-pressed={state === 'selected'}
+      className={`relative aspect-[2/3] w-[9rem] flex-shrink-0 overflow-hidden rounded-xl bg-surface text-left ring-1 transition duration-300 ease-soft enabled:hover:-translate-y-1 sm:w-[10.5rem] ${ring}`}
     >
-      {tmdb?.poster
-        ? <img src={tmdb.poster} alt={movie.title} className="w-full h-full object-cover" loading="lazy" />
-        : <div className="w-full h-full" style={{ background: COLORS[movie.id % COLORS.length] }} />
-      }
-      {overlay && <div className="absolute inset-0" style={{ background: overlay }} />}
-      <div className="absolute inset-0" style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, transparent 50%)' }} />
+      <Poster src={tmdb?.poster} title={movie.title} />
+      <span className={`absolute inset-0 ${tint}`} />
+      <span className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent" />
 
-      {icon && (
-        <div className="absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm"
-          style={{ background: state === 'correct' ? '#4ade80' : state === 'wrong' ? '#f87171' : '#facc15', color: '#000' }}>
-          {icon}
-        </div>
+      {badge && (
+        <span className={`absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full text-black ${badge.color}`}>
+          <Icon name={badge.icon} size={15} />
+        </span>
       )}
 
-      <div className="absolute bottom-0 left-0 right-0 p-2 text-center">
-        <p className="text-white text-xs font-semibold line-clamp-2">{movie.title}</p>
-        <p className="text-gray-400 text-xs">{movie.releaseYear}</p>
-      </div>
-    </div>
+      <span className="absolute inset-x-0 bottom-0 block p-2.5 text-center">
+        <span className="text-xs font-semibold leading-tight text-white line-clamp-2">{movie.title}</span>
+        <span className="block text-xs text-white/60">{movie.releaseYear}</span>
+        {badge && <span className="sr-only">, {badge.text}</span>}
+      </span>
+    </button>
   )
 }
 
-function shuffle(arr) {
-  return [...arr].sort(() => Math.random() - 0.5)
-}
-
+// Actor quiz: pick an actor (or a random one) and mark the movies they appear in
 export default function GamePage() {
-  const client = useApolloClient()
-  const [movies, setMovies] = useState([])
-  const [actorMap, setActorMap] = useState({})   // { actorName: [movie, ...] }
-  const [actor, setActor] = useState(null)
-  const [currentActorMovies, setCurrentActorMovies] = useState([])
-  const [options, setOptions] = useState([])     // { movie, isCorrect }
-  const [selected, setSelected] = useState(new Set())
+  const first = useQuery(MOVIES_FOR_QUIZ, { variables: { limit: PAGE_SIZE, offset: 0 } })
+  const second = useQuery(MOVIES_FOR_QUIZ, { variables: { limit: PAGE_SIZE, offset: PAGE_SIZE } })
+  const third = useQuery(MOVIES_FOR_QUIZ, { variables: { limit: PAGE_SIZE, offset: 2 * PAGE_SIZE } })
+
+  // round: { actor, actorMovies, options: [{ movie, isCorrect }], random }
+  const [round, setRound] = useState(null)
+  const [selected, setSelected] = useState(() => new Set())
   const [revealed, setRevealed] = useState(false)
   const [score, setScore] = useState(0)
   const [streak, setStreak] = useState(0)
   const [best, setBest] = useState(() => Number(localStorage.getItem('actor_best') ?? 0))
   const [search, setSearch] = useState('')
-  const [started, setStarted] = useState(false)
-  const [error, setError] = useState(null)
 
-  // Load movies and build an actor → movies map
-  useEffect(() => {
-    async function load() {
-      // Fetch 3 pages of 1000 = 3000 movies, enough variety for the game
-      const pages = await Promise.all(
-        [0, 1, 2].map((i) =>
-          client.query({ query: QUERY, variables: { limit: 1000, offset: i * 1000 } })
-            .then((r) => r.data?.movies?.movies ?? [])
-        )
-      )
-
-      const pool = pages.flat()
-      setMovies(pool)
-
-      const map = {}
-      pool.forEach((m) => {
-        m.actors?.forEach((a) => {
-          if (!map[a.name]) map[a.name] = []
-          map[a.name].push(m)
-        })
+  // All movies in the pool, and a list of [actor, their movies]
+  const { movies, actors } = useMemo(() => {
+    if (!first.data || !second.data || !third.data) return { movies: [], actors: [] }
+    const pool = [first.data, second.data, third.data].flatMap((d) => d.movies.movies)
+    const map = new Map()
+    pool.forEach((m) => {
+      m.actors?.forEach((a) => {
+        if (!map.has(a.name)) map.set(a.name, [])
+        map.get(a.name).push(m)
       })
-      setActorMap(map)
-    }
-    load().catch(() => setError('Could not load game data. Please try again.'))
-  }, [client])
-
-  // Actors that appear in at least 1 movie
-  const eligible = Object.entries(actorMap).filter(([, ms]) => ms.length >= 1)
+    })
+    return { movies: pool, actors: [...map.entries()] }
+  }, [first.data, second.data, third.data])
 
   // Search suggestions (shown after 2 characters)
-  const suggestions = search.length >= 2
-    ? eligible.filter(([name]) => name.toLowerCase().includes(search.toLowerCase())).slice(0, 6)
+  const suggestions = search.trim().length >= 2
+    ? actors.filter(([name]) => name.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 6)
     : []
 
-  // Build a round: pick correct movies for the actor + fill with wrong ones
-  function buildRound(pickedActor, correctMovies) {
-    const correct = shuffle(correctMovies).slice(0, Math.min(2, correctMovies.length))
-    const wrong = shuffle(movies.filter((m) => !correctMovies.some((c) => c.id === m.id))).slice(0, 4 - correct.length)
-    setActor(pickedActor)
-    setOptions(shuffle([
-      ...correct.map((m) => ({ movie: m, isCorrect: true })),
-      ...wrong.map((m) => ({ movie: m, isCorrect: false })),
-    ]))
+  // Build a round: some of the actor's movies, filled up with movies they are not in
+  function startRound(actor, actorMovies, random) {
+    const correct = shuffle(actorMovies).slice(0, MAX_CORRECT)
+    const theirs = new Set(actorMovies.map((m) => m.id))
+    const wrong = shuffle(movies.filter((m) => !theirs.has(m.id))).slice(0, OPTIONS - correct.length)
+    setRound({
+      actor,
+      actorMovies,
+      random,
+      options: shuffle([
+        ...correct.map((movie) => ({ movie, isCorrect: true })),
+        ...wrong.map((movie) => ({ movie, isCorrect: false })),
+      ]),
+    })
     setSelected(new Set())
     setRevealed(false)
-  }
-
-  function startWithActor(name, correctMovies) {
-    setCurrentActorMovies(correctMovies)
-    buildRound(name, correctMovies)
-    setStarted(true)
     setSearch('')
   }
 
+  // A random actor, preferring those with more than one movie so the rounds vary
   function startRandom() {
-    if (eligible.length === 0) return
-    const [name, correctMovies] = eligible[Math.floor(Math.random() * eligible.length)]
-    setCurrentActorMovies(correctMovies)
-    buildRound(name, correctMovies)
-    setStarted(true)
+    const busy = actors.filter(([, ms]) => ms.length >= 2)
+    const [name, actorMovies] = pickRandom(busy.length > 0 ? busy : actors)
+    startRound(name, actorMovies, true)
+  }
+
+  // After a random actor comes another random actor; a chosen actor gets a new set of movies
+  function next() {
+    if (round.random) startRandom()
+    else startRound(round.actor, round.actorMovies, false)
   }
 
   function toggleSelect(id) {
     if (revealed) return
     setSelected((prev) => {
-      const next = new Set(prev)
-      next.has(id) ? next.delete(id) : next.add(id)
-      return next
+      const set = new Set(prev)
+      if (!set.delete(id)) set.add(id)
+      return set
     })
   }
+
+  const correctIds = new Set(round?.options.filter((o) => o.isCorrect).map((o) => o.movie.id))
+  const allRight = selected.size === correctIds.size && [...selected].every((id) => correctIds.has(id))
 
   function submit() {
     if (selected.size === 0 || revealed) return
     setRevealed(true)
-
-    const correctIds = new Set(options.filter((o) => o.isCorrect).map((o) => o.movie.id))
-    const allRight = [...selected].every((id) => correctIds.has(id)) &&
-      [...correctIds].every((id) => selected.has(id))
-
     if (allRight) {
       const newScore = score + 1
-      const newStreak = streak + 1
       setScore(newScore)
-      setStreak(newStreak)
-      if (newScore > best) { setBest(newScore); localStorage.setItem('actor_best', newScore) }
+      setStreak(streak + 1)
+      if (newScore > best) {
+        setBest(newScore)
+        localStorage.setItem('actor_best', newScore)
+      }
     } else {
       setStreak(0)
     }
   }
 
-  function getState(option) {
-    if (!revealed) return selected.has(option.movie.id) ? 'selected' : 'default'
-    if (option.isCorrect && selected.has(option.movie.id)) return 'correct'
-    if (!option.isCorrect && selected.has(option.movie.id)) return 'wrong'
-    if (option.isCorrect) return 'missed'
-    return 'default'
+  function stateOf(option) {
+    const picked = selected.has(option.movie.id)
+    if (!revealed) return picked ? 'selected' : 'default'
+    if (option.isCorrect) return picked ? 'correct' : 'missed'
+    return picked ? 'wrong' : 'default'
   }
 
-  if (error) return (
-    <div className="flex items-center justify-center" style={{ minHeight: '100vh', background: '#141414' }}>
-      <p className="text-red-400 text-sm">{error}</p>
-    </div>
-  )
+  const centred = 'flex min-h-dvh flex-col items-center justify-center gap-6 px-4'
+  const primary = 'inline-flex items-center gap-2 rounded-xl bg-accent px-7 py-3 text-sm font-semibold text-white transition hover:bg-accent-strong disabled:opacity-30'
 
-  if (movies.length === 0) return (
-    <div className="flex items-center justify-center" style={{ minHeight: '100vh', background: '#141414' }}>
-      <p className="text-gray-500">Loading game...</p>
-    </div>
-  )
+  if (first.error || second.error || third.error) {
+    return <main className={centred}><p className="text-sm text-accent-strong" role="alert">Could not load game data. Please try again.</p></main>
+  }
+
+  if (movies.length === 0) {
+    return <main className={centred} aria-busy="true"><p className="text-sm text-muted" role="status">Loading game…</p></main>
+  }
 
   // Actor picker screen
-  if (!started) return (
-    <div className="flex flex-col items-center justify-center gap-6 px-4" style={{ minHeight: '100vh', background: '#141414' }}>
-      <h2 className="text-white text-3xl font-black">Actor Quiz</h2>
-      <p className="text-gray-400 text-sm">Search for an actor or pick a random one</p>
+  if (!round) {
+    return (
+      <main className={centred}>
+        <div className="text-center">
+          <h1 className="text-4xl font-black tracking-tight text-white">Actor Quiz</h1>
+          <p className="mt-3 text-sm text-muted">Search for an actor or let chance pick one</p>
+        </div>
 
-      <div className="w-full max-w-sm relative">
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search actor..."
-          className="w-full px-4 py-3 rounded-xl text-white text-sm outline-none"
-          style={{ background: '#2a2a2a', border: `1px solid ${search ? '#E50914' : '#444'}`, fontSize: 16 }}
-        />
-        {suggestions.length > 0 && (
-          <div className="absolute left-0 right-0 top-full mt-2 rounded-xl overflow-hidden z-10"
-            style={{ background: '#1a1a1a', border: '1px solid #333' }}>
-            {suggestions.map(([name, ms]) => (
-              <button key={name} onClick={() => startWithActor(name, ms)}
-                className="w-full text-left px-4 py-3 text-sm text-white hover:bg-white/10 transition flex justify-between">
-                <span>{name}</span>
-                <span className="text-gray-500">{ms.length} movies</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+        <div className="relative w-full max-w-sm">
+          <Icon name="search" size={16} className="pointer-events-none absolute left-4 top-1/2 z-10 -translate-y-1/2 text-white/50" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search actor"
+            aria-label="Search actor"
+            className="w-full rounded-xl bg-raised py-3 pl-11 pr-4 text-base text-white outline-none ring-1 ring-white/10 transition placeholder:text-faint focus:ring-2 focus:ring-accent sm:text-sm"
+          />
+          {suggestions.length > 0 && (
+            <ul className="absolute inset-x-0 top-full z-10 mt-2 overflow-hidden rounded-xl bg-surface shadow-2xl ring-1 ring-white/10">
+              {suggestions.map(([name, ms]) => (
+                <li key={name}>
+                  <button
+                    type="button"
+                    onClick={() => startRound(name, ms, false)}
+                    className="flex w-full justify-between gap-4 px-4 py-3 text-left text-sm text-white transition hover:bg-white/10"
+                  >
+                    <span className="truncate">{name}</span>
+                    <span className="flex-shrink-0 text-faint">{ms.length} {ms.length === 1 ? 'movie' : 'movies'}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
-      <button onClick={startRandom} className="px-8 py-3 rounded-xl font-semibold text-white transition hover:opacity-80" style={{ background: '#E50914' }}>
-        Random Actor
-      </button>
-    </div>
-  )
-
-  const correctIds = new Set(options.filter((o) => o.isCorrect).map((o) => o.movie.id))
-  const allRight = revealed && [...selected].every((id) => correctIds.has(id)) && [...correctIds].every((id) => selected.has(id))
+        <button type="button" onClick={startRandom} className={primary}>
+          <Icon name="shuffle" size={17} /> Random actor
+        </button>
+      </main>
+    )
+  }
 
   return (
-    <div className="flex flex-col items-center gap-6 sm:gap-8 px-4 pb-16 pt-24 sm:pt-28" style={{ minHeight: '100vh', background: '#141414' }}>
-
+    <main className="flex min-h-dvh flex-col items-center gap-7 px-4 pb-16 pt-24 sm:gap-8 sm:pt-28">
       {/* Score / Streak / Best */}
-      <div className="flex rounded-2xl overflow-hidden" style={{ border: '1px solid #2a2a2a' }}>
-        {[{ label: 'Score', value: score, color: '#fff' }, { label: 'Streak', value: streak, color: '#fb923c' }, { label: 'Best', value: best, color: '#facc15' }]
-          .map(({ label, value, color }, i) => (
-            <div key={label} className="flex flex-col items-center px-6 sm:px-10 py-4"
-              style={{ background: '#181818', borderRight: i < 2 ? '1px solid #2a2a2a' : 'none' }}>
-              <p className="text-xs uppercase tracking-widest mb-1" style={{ color: '#555' }}>{label}</p>
-              <p className="text-3xl font-black" style={{ color }}>{value}</p>
-            </div>
-          ))}
-      </div>
+      <dl className="flex divide-x divide-line overflow-hidden rounded-2xl bg-surface ring-1 ring-white/10">
+        {[['Score', score, 'text-white'], ['Streak', streak, 'text-orange-400'], ['Best', best, 'text-gold']].map(([label, value, color]) => (
+          <div key={label} className="flex flex-col-reverse items-center px-7 py-4 sm:px-10">
+            <dd className={`text-3xl font-black ${color}`}>{value}</dd>
+            <dt className="mb-1 text-xs font-semibold uppercase tracking-widest text-faint">{label}</dt>
+          </div>
+        ))}
+      </dl>
 
       {/* Current actor */}
-      <div className="text-center px-6 py-5 rounded-2xl w-full max-w-sm" style={{ background: '#181818', border: '1px solid #333' }}>
-        <p className="text-gray-500 text-xs uppercase tracking-wide mb-2">Which movies has this actor appeared in?</p>
-        <p className="text-white text-3xl font-black">{actor}</p>
+      <div className="w-full max-w-md rounded-2xl bg-surface px-6 py-5 text-center ring-1 ring-white/10">
+        <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-faint">Which of these movies is this actor in?</p>
+        <h1 className="text-3xl font-black tracking-tight text-white">{round.actor}</h1>
       </div>
 
       {/* Answer options */}
-      <div className="flex flex-wrap justify-center gap-4">
-        {options.map((o) => (
-          <MovieOption key={o.movie.id} movie={o.movie} state={getState(o)} onClick={() => toggleSelect(o.movie.id)} />
+      <div className="flex max-w-3xl flex-wrap justify-center gap-4">
+        {round.options.map((o) => (
+          <MovieOption key={o.movie.id} movie={o.movie} state={stateOf(o)} disabled={revealed} onClick={() => toggleSelect(o.movie.id)} />
         ))}
       </div>
 
-      {revealed && (
-        <p className={`text-lg font-bold ${allRight ? 'text-green-400' : 'text-red-400'}`}>
-          {allRight ? 'Correct!' : 'Wrong — yellow = movies you missed'}
-        </p>
-      )}
+      <p className={`min-h-7 text-lg font-bold ${allRight ? 'text-emerald-400' : 'text-red-400'}`} role="status">
+        {revealed && (allRight ? 'Correct!' : 'Not quite. The yellow ones are movies you missed.')}
+      </p>
 
       {/* Action buttons */}
-      <div className="flex gap-4">
+      <div className="flex flex-wrap justify-center gap-3">
         {!revealed ? (
-          <button onClick={submit} disabled={selected.size === 0}
-            className="px-8 py-3 rounded-lg font-semibold text-white transition hover:opacity-80 disabled:opacity-30"
-            style={{ background: '#E50914' }}>Submit</button>
+          <button type="button" onClick={submit} disabled={selected.size === 0} className={primary}>Submit</button>
         ) : (
           <>
-            <button onClick={() => buildRound(actor, currentActorMovies)}
-              className="px-8 py-3 rounded-lg font-semibold text-white transition hover:opacity-80"
-              style={{ background: '#E50914' }}>Next →</button>
-            <button onClick={() => { setStarted(false); setSearch('') }}
-              className="px-6 py-3 rounded-lg font-semibold text-sm text-gray-300 transition hover:text-white hover:bg-white/10"
-              style={{ background: '#2a2a2a' }}>Change Actor</button>
+            <button type="button" onClick={next} className={primary}>Next <Icon name="right" size={17} /></button>
+            <button
+              type="button"
+              onClick={() => setRound(null)}
+              className="rounded-xl bg-raised px-6 py-3 text-sm font-semibold text-white ring-1 ring-white/10 transition hover:bg-line"
+            >
+              Change actor
+            </button>
           </>
         )}
       </div>
-    </div>
+    </main>
   )
 }
