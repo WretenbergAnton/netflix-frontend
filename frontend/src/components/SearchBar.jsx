@@ -1,134 +1,127 @@
-import { useState, useRef, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useLazyQuery } from '@apollo/client/react'
-import { gql } from '@apollo/client'
+import { SEARCH_MOVIES } from '../graphql/queries.js'
 import MovieCard from './MovieCard.jsx'
+import Icon from './Icon.jsx'
 
-// GraphQL query that searches movies by title
-const SEARCH_QUERY = gql`
-  query Search($title: String!) {
-    searchMovies(title: $title) {
-      id title releaseYear rating voteAverage popularity
-      genres { name }
-      actors { name character }
-    }
-  }
-`
+const MIN_LENGTH = 2
 
-// mobileOpen — controlled by the parent (search icon in nav bar)
-// onMobileClose — called when the user taps Cancel
-// mobileOnly — skip rendering the desktop search bar (used when another instance handles desktop)
-export default function SearchBar({ mobileOpen = false, onMobileClose = () => {}, mobileOnly = false }) {
+// What to show under the search field: a hint, a status line or the matching movies
+function Results({ query, loading, results, columns }) {
+  if (query.trim().length < MIN_LENGTH) return <p className="text-sm text-muted">Type at least {MIN_LENGTH} characters to search</p>
+  if (loading) return <p className="text-sm text-muted">Searching…</p>
+  if (results.length === 0) return <p className="text-sm text-muted">No results for “{query}”</p>
+  return (
+    <>
+      <p className="mb-3 text-sm text-muted" role="status">{results.length} {results.length === 1 ? 'result' : 'results'} for “{query}”</p>
+      <div className={`grid gap-3 ${columns}`}>
+        {results.map((m) => <MovieCard key={m.id} movie={m} fluid />)}
+      </div>
+    </>
+  )
+}
+
+// Title search. On wide screens it is a field in the header with a panel of results below it;
+// on phones it is a full-screen view that the header opens.
+// mobileOpen — whether the full-screen view is showing
+// onMobileClose — called when the user leaves that view
+export default function SearchBar({ mobileOpen = false, onMobileClose = () => {} }) {
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
-  const [focused, setFocused] = useState(false)
-  const ref = useRef()
+  const box = useRef(null)
+  const timer = useRef(null)
 
-  const [search, { data, loading }] = useLazyQuery(SEARCH_QUERY)
+  const [search, { data, loading }] = useLazyQuery(SEARCH_MOVIES)
+  const results = data?.searchMovies ?? []
+  const long = query.trim().length >= MIN_LENGTH
 
-  // Close desktop dropdown when clicking outside
+  // Close the desktop panel on a click outside it or on Escape. While a movie's detail view is
+  // open on top of the panel, clicks and Escape belong to that view, so the panel stays.
   useEffect(() => {
-    function handleClickOutside(e) {
-      if (ref.current && !ref.current.contains(e.target)) setOpen(false)
+    const dialogOpen = () => document.querySelector('[aria-modal="true"]') !== null
+    function onPointer(e) {
+      if (dialogOpen()) return
+      if (box.current && !box.current.contains(e.target)) setOpen(false)
     }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    function onKey(e) {
+      if (e.key === 'Escape' && !dialogOpen()) setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [])
 
-  // Run a search 300 ms after the user stops typing (debounce)
-  const debounceRef = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  // Search 300 ms after the user stops typing
   function handleChange(e) {
-    const val = e.target.value
-    setQuery(val)
-    clearTimeout(debounceRef.current)
-    if (val.trim().length >= 2) {
-      debounceRef.current = setTimeout(() => {
-        search({ variables: { title: val.trim() } })
-        setOpen(true)
-      }, 300)
+    const value = e.target.value
+    setQuery(value)
+    clearTimeout(timer.current)
+    if (value.trim().length >= MIN_LENGTH) {
+      setOpen(true)
+      timer.current = setTimeout(() => search({ variables: { title: value.trim() } }), 300)
     } else {
       setOpen(false)
     }
   }
 
-  function close() {
+  function closeMobile() {
     setQuery('')
     setOpen(false)
-    setFocused(false)
     onMobileClose()
   }
 
-  const results = data?.searchMovies ?? []
-  const active = focused || query.length > 0
+  const field = 'w-full rounded-full bg-white/10 py-2 pl-10 pr-4 text-base text-white outline-none ring-1 ring-white/10 backdrop-blur-md transition placeholder:text-white/50 focus:bg-black/60 focus:ring-white/40 sm:text-sm'
 
   return (
     <>
-      {/* Desktop — inline dropdown (skipped when mobileOnly) */}
-      {!mobileOnly && <div ref={ref} className="hidden sm:block w-full max-w-md relative">
+      {/* Wide screens: field in the header, results in a panel below */}
+      <div ref={box} className="relative hidden w-full max-w-md sm:block">
+        <Icon name="search" size={16} className="pointer-events-none absolute left-3.5 top-1/2 z-10 -translate-y-1/2 text-white/60" />
         <input
-          type="text"
+          type="search"
           value={query}
           onChange={handleChange}
-          onFocus={() => { setFocused(true); if (query.length >= 2) setOpen(true) }}
-          onBlur={() => setFocused(false)}
-          placeholder="Search movies..."
-          className="w-full px-4 py-2 rounded-lg text-white outline-none transition"
-          style={{ background: '#2a2a2a', border: `1px solid ${active ? '#E50914' : '#444'}`, fontSize: 16 }}
+          onFocus={() => { if (long) setOpen(true) }}
+          placeholder="Search movies"
+          aria-label="Search movies"
+          className={field}
         />
-        {open && query.length >= 2 && (
-          <div
-            className="absolute left-0 right-0 top-full mt-2 z-50 rounded-lg overflow-y-auto p-4"
-            style={{ background: '#181818', border: '1px solid #333', maxHeight: '80vh' }}
-          >
-            {loading && <p className="text-gray-500 text-sm">Searching...</p>}
-            {!loading && results.length === 0 && <p className="text-gray-500 text-sm">No results for "{query}"</p>}
-            {results.length > 0 && (
-              <>
-                <p className="text-gray-500 text-sm mb-3">{results.length} results for "{query}"</p>
-                <div className="flex flex-wrap gap-3">
-                  {results.map((m) => <MovieCard key={m.id} movie={m} />)}
-                </div>
-              </>
-            )}
+        {open && long && (
+          <div className="absolute left-1/2 top-full z-50 mt-3 max-h-[78vh] w-[min(46rem,92vw)] -translate-x-1/2 overflow-y-auto rounded-2xl bg-surface p-5 shadow-2xl ring-1 ring-white/10 animate-fade">
+            <Results query={query} loading={loading} results={results} columns="grid-cols-4" />
           </div>
         )}
-      </div>}
+      </div>
 
-      {/* Mobile — full-screen overlay, shown when mobileOpen is true */}
-      {mobileOpen && (
-        <div className="sm:hidden fixed inset-0 z-50 flex flex-col" style={{ background: '#141414' }}>
-          {/* Search bar fixed at top */}
-          <div className="flex items-center gap-3 px-4 py-3" style={{ background: '#181818', borderBottom: '1px solid #2a2a2a' }}>
-            <input
-              autoFocus
-              type="text"
-              value={query}
-              onChange={handleChange}
-              placeholder="Search movies..."
-              className="flex-1 px-4 py-2.5 rounded-lg text-white outline-none"
-              style={{ background: '#2a2a2a', border: '1px solid #E50914', fontSize: 16 }}
-            />
-            <button onClick={close} className="text-gray-400 text-sm font-medium flex-shrink-0">Cancel</button>
+      {/* Phones: full-screen search */}
+      {mobileOpen && createPortal(
+        <div className="fixed inset-0 z-50 flex flex-col bg-ink animate-fade sm:hidden" role="dialog" aria-modal="true" aria-label="Search">
+          <div className="flex items-center gap-3 border-b border-line bg-surface px-4 py-3">
+            <div className="relative flex-1">
+              <Icon name="search" size={16} className="pointer-events-none absolute left-3.5 top-1/2 z-10 -translate-y-1/2 text-white/60" />
+              <input
+                autoFocus
+                type="search"
+                value={query}
+                onChange={handleChange}
+                placeholder="Search movies"
+                aria-label="Search movies"
+                className={field}
+              />
+            </div>
+            <button type="button" onClick={closeMobile} className="flex-shrink-0 text-sm font-medium text-muted">Cancel</button>
           </div>
-
-          {/* Results grid */}
           <div className="flex-1 overflow-y-auto px-4 py-4">
-            {loading && <p className="text-gray-500 text-sm">Searching...</p>}
-            {!loading && query.length >= 2 && results.length === 0 && (
-              <p className="text-gray-500 text-sm">No results for "{query}"</p>
-            )}
-            {query.length < 2 && (
-              <p className="text-gray-600 text-sm">Type at least 2 characters to search</p>
-            )}
-            {results.length > 0 && (
-              <>
-                <p className="text-gray-500 text-sm mb-4">{results.length} results for "{query}"</p>
-                <div className="grid grid-cols-3 gap-3">
-                  {results.map((m) => <MovieCard key={m.id} movie={m} />)}
-                </div>
-              </>
-            )}
+            <Results query={query} loading={loading} results={results} columns="grid-cols-3" />
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )
