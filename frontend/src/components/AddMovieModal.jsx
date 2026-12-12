@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useId, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useDialog } from '../hooks/useDialog.js'
+import Icon from './Icon.jsx'
+import { GENRES, HIDDEN_GENRES } from '../genres.js'
 
-const GENRE_OPTIONS = [
-  'Action', 'Adventure', 'Animation', 'Comedy', 'Crime',
-  'Documentary', 'Drama', 'Fantasy', 'Horror', 'Music',
-  'Mystery', 'Romance', 'Science Fiction', 'Thriller', 'Western',
-]
+// A movie of your own may belong to any genre, also the ones without a row on the home page
+const GENRE_OPTIONS = [...GENRES, ...HIDDEN_GENRES].sort()
 
 // Modal form that lets the user add a custom movie with title, year, rating, and genres
 export default function AddMovieModal({ onClose, onAdd }) {
@@ -13,12 +14,8 @@ export default function AddMovieModal({ onClose, onAdd }) {
   const [genres, setGenres] = useState([])
   const [rating, setRating] = useState('')
   const [error, setError] = useState('')
-
-  useEffect(() => {
-    function onKey(e) { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  const dialog = useDialog(onClose)
+  const id = useId()
 
   // Add a genre to the selection, or remove it if already selected
   function toggleGenre(g) {
@@ -31,7 +28,7 @@ export default function AddMovieModal({ onClose, onAdd }) {
     if (!title.trim()) { setError('Title is required'); return }
     onAdd({
       title: title.trim(),
-      releaseYear: year || null,
+      releaseYear: year ? parseInt(year) : null,
       genres: genres.map((name) => ({ name })),
       rating: null,
       voteAverage: rating ? parseFloat(rating) : null,
@@ -41,108 +38,112 @@ export default function AddMovieModal({ onClose, onAdd }) {
     onClose()
   }
 
-  const inputCls = 'w-full px-3 py-2 rounded text-white text-sm outline-none focus:ring-1'
-  const inputStyle = { background: '#2a2a2a', border: '1px solid #444', '--tw-ring-color': '#E50914', fontSize: 16 }
+  const label = 'mb-1.5 block text-xs font-semibold uppercase tracking-widest text-faint'
+  const input = 'w-full rounded-lg bg-raised px-3 py-2.5 text-base text-white outline-none ring-1 ring-white/10 transition placeholder:text-faint focus:ring-2 focus:ring-accent sm:text-sm'
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.75)' }}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm animate-fade sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div
-        className="relative rounded-xl w-full max-w-md"
-        style={{ background: '#181818', border: '1px solid #2a2a2a' }}
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${id}-heading`}
+        tabIndex={-1}
+        className="relative max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl bg-surface shadow-2xl ring-1 ring-white/10 outline-none animate-rise sm:max-w-md sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-8 pt-8 pb-2">
+        <div className="px-6 pt-7 sm:px-8">
           <button
+            type="button"
             onClick={onClose}
-            className="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:text-white transition"
-            style={{ background: '#2a2a2a' }}
-          >✕</button>
-          <h2 className="text-white text-xl font-bold">Add a movie</h2>
-          <p className="text-gray-500 text-sm mt-1">It will appear in My Movies on the home page</p>
+            aria-label="Close"
+            className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-raised text-muted transition hover:text-white"
+          >
+            <Icon name="close" size={17} />
+          </button>
+          <h2 id={`${id}-heading`} className="text-xl font-bold tracking-tight text-white">Add a movie</h2>
+          <p className="mt-1 text-sm text-muted">It will appear in My Movies on the home page</p>
         </div>
 
-        <form onSubmit={handleSubmit} className="px-8 pt-6 pb-8 space-y-5">
-          {/* Title */}
+        <form onSubmit={handleSubmit} className="space-y-5 px-6 pb-7 pt-6 sm:px-8" noValidate>
           <div>
-            <label className="block text-gray-400 text-xs uppercase tracking-wide mb-1.5">Title *</label>
+            <label htmlFor={`${id}-title`} className={label}>Title *</label>
             <input
+              id={`${id}-title`}
               type="text"
               value={title}
               onChange={(e) => { setTitle(e.target.value); setError('') }}
               placeholder="e.g. The Dark Knight"
-              className={inputCls}
-              style={inputStyle}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${id}-error` : undefined}
+              className={input}
               autoFocus
             />
-            {error && <p className="text-red-500 text-xs mt-1">{error}</p>}
+            {error && <p id={`${id}-error`} className="mt-1.5 text-xs text-accent-strong" role="alert">{error}</p>}
           </div>
 
           {/* Year + Rating side by side */}
           <div className="flex gap-4">
             <div className="flex-1">
-              <label className="block text-gray-400 text-xs uppercase tracking-wide mb-1.5">Year</label>
+              <label htmlFor={`${id}-year`} className={label}>Year</label>
               <input
+                id={`${id}-year`}
                 type="number"
+                inputMode="numeric"
                 value={year}
                 onChange={(e) => setYear(e.target.value)}
                 placeholder="2008"
                 min="1900"
                 max="2099"
-                className={inputCls}
-                style={inputStyle}
+                className={input}
               />
             </div>
             <div className="flex-1">
-              <label className="block text-gray-400 text-xs uppercase tracking-wide mb-1.5">Rating (0–10)</label>
+              <label htmlFor={`${id}-rating`} className={label}>Rating (0–10)</label>
               <input
+                id={`${id}-rating`}
                 type="number"
+                inputMode="decimal"
                 value={rating}
                 onChange={(e) => setRating(e.target.value)}
                 placeholder="8.5"
                 min="0"
                 max="10"
                 step="0.1"
-                className={inputCls}
-                style={inputStyle}
+                className={input}
               />
             </div>
           </div>
 
-          {/* Genres */}
-          <div>
-            <label className="block text-gray-400 text-xs uppercase tracking-wide mb-2">Genres</label>
+          <fieldset>
+            <legend className={label}>Genres</legend>
             <div className="flex flex-wrap gap-2">
               {GENRE_OPTIONS.map((g) => (
                 <button
                   key={g}
                   type="button"
                   onClick={() => toggleGenre(g)}
-                  className="px-3 py-1 rounded-full text-xs font-medium transition"
-                  style={{
-                    background: genres.includes(g) ? '#E50914' : '#2a2a2a',
-                    color: genres.includes(g) ? 'white' : '#aaa',
-                    border: `1px solid ${genres.includes(g) ? '#E50914' : '#444'}`,
-                  }}
+                  aria-pressed={genres.includes(g)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition ${genres.includes(g) ? 'bg-white text-black' : 'bg-raised text-muted ring-1 ring-white/10 hover:text-white'}`}
                 >
                   {g}
                 </button>
               ))}
             </div>
-          </div>
+          </fieldset>
 
           <button
             type="submit"
-            className="w-full py-2.5 rounded font-semibold text-sm text-white transition hover:opacity-90 mt-2"
-            style={{ background: '#E50914' }}
+            className="w-full rounded-lg bg-accent py-3 text-sm font-semibold text-white transition hover:bg-accent-strong"
           >
-            Add Movie
+            Add movie
           </button>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

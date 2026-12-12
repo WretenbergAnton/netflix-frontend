@@ -1,154 +1,170 @@
-import { useEffect, useState } from 'react'
+import { useId, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTMDB } from '../hooks/useTMDB.js'
 import { useTrailer } from '../hooks/useTrailer.js'
 import { useActorImage } from '../hooks/useActorImage.js'
+import { useDialog } from '../hooks/useDialog.js'
 import { useFavoritesContext } from '../context/FavoritesContext.jsx'
+import Icon from './Icon.jsx'
 
-// Circular actor card with a TMDB profile photo and a link to their IMDB page
+// Round actor portrait from TMDB that links to a search for the actor on IMDb
 function ActorCard({ actor }) {
-  const data = useActorImage(actor.name)
+  const person = useActorImage(actor.name)
   return (
     <a
       href={`https://www.imdb.com/find/?q=${encodeURIComponent(actor.name)}&s=nm`}
       target="_blank"
       rel="noopener noreferrer"
-      className="flex flex-col items-center gap-1.5 w-20 hover:opacity-80 transition"
+      className="group/actor flex w-20 flex-shrink-0 flex-col items-center gap-2 rounded-lg"
     >
-      <div className="w-14 h-14 rounded-full overflow-hidden flex-shrink-0" style={{ background: '#2a2a2a' }}>
-        {data?.image
-          ? <img src={data.image} alt={actor.name} className="w-full h-full object-cover" loading="lazy" />
-          : <div className="w-full h-full flex items-center justify-center text-gray-500 text-lg">
-              {actor.name[0]}
-            </div>
-        }
-      </div>
-      <p className="text-white text-xs font-medium text-center leading-tight line-clamp-2">{actor.name}</p>
-      {actor.character && <p className="text-gray-500 text-xs text-center line-clamp-1">{actor.character}</p>}
+      <span className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-raised ring-1 ring-white/10 transition group-hover/actor:ring-white/40">
+        {person?.image
+          ? <img src={person.image} alt="" className="h-full w-full object-cover" loading="lazy" />
+          : <span className="text-lg font-semibold text-faint">{actor.name[0]}</span>}
+      </span>
+      <span className="text-center text-xs font-medium leading-tight text-white line-clamp-2">{actor.name}</span>
+      {actor.character && <span className="-mt-1.5 text-center text-xs text-faint line-clamp-1">{actor.character}</span>}
     </a>
   )
 }
 
-// Full-screen modal showing backdrop, trailer, overview, cast, and save/watch buttons for a movie
-export default function MovieModal({ movie, onClose }) {
+// Detail view for one movie: backdrop or trailer, rating, genres, overview, cast and actions.
+// Rendered on top of the page (in a portal) so that it is never clipped by a scrolling row.
+export default function MovieModal({ movie, onClose, onRemove, startWithTrailer = false }) {
   const tmdb = useTMDB(movie.title, movie.releaseYear)
   const trailerKey = useTrailer(tmdb?.tmdbId)
-  const [showTrailer, setShowTrailer] = useState(false)
+  const [wantsTrailer, setWantsTrailer] = useState(startWithTrailer)
   const { toggle, isSaved } = useFavoritesContext()
+  const dialog = useDialog(onClose)
+  const titleId = useId()
+
   const saved = isSaved(movie.id)
+  const playing = wantsTrailer && Boolean(trailerKey)
+  const picture = tmdb?.backdropLarge ?? tmdb?.poster
+  const score = tmdb?.rating ?? movie.voteAverage
+  const whereToWatch = `https://www.google.com/search?q=${encodeURIComponent(`watch ${movie.title} ${movie.releaseYear ?? ''}`.trim())}`
 
-  useEffect(() => {
-    function onKey(e) { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.75)' }}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm animate-fade sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div
-        className="relative rounded-none sm:rounded-lg overflow-hidden w-full sm:max-w-2xl max-h-screen overflow-y-auto"
-        style={{ background: '#181818' }}
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="relative max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl bg-surface shadow-2xl ring-1 ring-white/10 outline-none animate-rise no-scrollbar sm:max-w-3xl sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Backdrop or poster */}
-        <div className="relative" style={{ height: 320 }}>
-          {showTrailer && trailerKey ? (
+        {/* Backdrop, or the trailer once it has been started */}
+        <div className="relative aspect-video bg-black">
+          {playing ? (
             <iframe
-              src={`https://www.youtube.com/embed/${trailerKey}?autoplay=1`}
-              className="w-full h-full"
-              allow="autoplay; encrypted-media"
+              title={`Trailer for ${movie.title}`}
+              src={`https://www.youtube-nocookie.com/embed/${trailerKey}?autoplay=1&rel=0`}
+              className="absolute inset-0 h-full w-full"
+              allow="autoplay; encrypted-media; picture-in-picture"
               allowFullScreen
             />
-          ) : tmdb?.backdrop || tmdb?.poster ? (
-            <img
-              src={tmdb.backdrop ?? tmdb.poster}
-              alt={movie.title}
-              className="w-full h-full object-cover"
-              loading="lazy"
-            />
           ) : (
-            <div className="w-full h-full bg-gray-800" />
+            <>
+              {picture && <img src={picture} alt="" className="absolute inset-0 h-full w-full object-cover animate-fade" />}
+              <div className="absolute inset-0 bg-gradient-to-t from-surface via-surface/10 to-transparent" />
+              {trailerKey && (
+                <button
+                  type="button"
+                  onClick={() => setWantsTrailer(true)}
+                  className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2.5 rounded-full bg-black/55 py-2.5 pl-4 pr-5 text-sm font-semibold text-white ring-1 ring-white/30 backdrop-blur-md transition hover:scale-105 hover:bg-black/70"
+                >
+                  <Icon name="play" size={18} /> Watch trailer
+                </button>
+              )}
+            </>
           )}
-          <div className="absolute inset-0 pointer-events-none" style={{ background: showTrailer ? 'none' : 'linear-gradient(to top, #181818 0%, transparent 60%)' }} />
-
-          {/* Trailer play button */}
-          {trailerKey && !showTrailer && (
+          {playing && (
             <button
-              onClick={() => setShowTrailer(true)}
-              className="absolute bottom-14 left-1/2 -translate-x-1/2 flex items-center gap-2 px-4 py-2 rounded-full text-white text-sm font-semibold transition hover:scale-105"
-              style={{ background: 'rgba(0,0,0,0.7)', border: '1px solid rgba(255,255,255,0.3)' }}
-            >▶ Watch Trailer</button>
-          )}
-          {showTrailer && (
-            <button onClick={() => setShowTrailer(false)} className="absolute top-3 left-3 text-white bg-black/60 rounded-full px-3 py-1 text-xs hover:bg-black/80 transition">✕ Close</button>
+              type="button"
+              onClick={() => setWantsTrailer(false)}
+              className="absolute left-3 top-3 rounded-full bg-black/60 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/80"
+            >
+              Stop trailer
+            </button>
           )}
           <button
+            type="button"
             onClick={onClose}
-            className="absolute top-3 right-3 text-white bg-black/50 rounded-full w-8 h-8 flex items-center justify-center text-lg hover:bg-black/80 transition"
-          >✕</button>
+            aria-label="Close"
+            className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md transition hover:bg-black/80"
+          >
+            <Icon name="close" size={18} />
+          </button>
         </div>
 
-        {/* Info */}
-        <div className="px-4 sm:px-8 pb-8 -mt-10 relative">
-          <h2 className="text-white text-2xl font-bold mb-2">{movie.title}</h2>
+        <div className={`relative px-5 pb-7 sm:px-8 sm:pb-8 ${playing ? 'pt-6' : '-mt-12 sm:-mt-16'}`}>
+          <h2 id={titleId} className="text-2xl font-bold tracking-tight text-white sm:text-3xl">{movie.title}</h2>
 
-          <div className="flex items-center gap-4 mb-4">
-            <span className="text-yellow-400 font-semibold">★ {tmdb?.rating?.toFixed(1) ?? '—'}</span>
-            {tmdb?.voteCount && (
-              <span className="text-gray-400 text-sm">{tmdb.voteCount.toLocaleString()} votes</span>
-            )}
-            <span className="text-gray-400 text-sm">{movie.releaseYear}</span>
-            {movie.rating && movie.rating !== 'NR' && (
-              <span className="text-gray-400 text-xs border border-gray-600 px-1.5 py-0.5 rounded">{movie.rating}</span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-2 mb-4">
-            {movie.genres?.map((g) => (
-              <span key={g.name} className="text-xs px-2 py-1 rounded-full text-gray-300" style={{ background: '#2a2a2a' }}>
-                {g.name}
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
+            {score != null && (
+              <span className="flex items-center gap-1.5 font-semibold text-gold">
+                <Icon name="star" size={15} /> {score.toFixed(1)}
               </span>
-            ))}
+            )}
+            {tmdb?.voteCount && <span>{tmdb.voteCount.toLocaleString('en-US')} votes</span>}
+            {movie.releaseYear && <span>{movie.releaseYear}</span>}
+            {movie.isCustom && <span className="rounded-full bg-raised px-2.5 py-0.5 text-xs text-white">Added by you</span>}
           </div>
 
-          {tmdb?.overview && (
-            <p className="text-gray-300 text-sm leading-relaxed mb-6">{tmdb.overview}</p>
+          {movie.genres?.length > 0 && (
+            <ul className="mt-4 flex flex-wrap gap-2">
+              {movie.genres.map((g) => (
+                <li key={g.name} className="rounded-full bg-raised px-3 py-1 text-xs text-muted ring-1 ring-white/5">{g.name}</li>
+              ))}
+            </ul>
           )}
+
+          {tmdb?.overview && <p className="mt-5 max-w-prose text-[15px] leading-relaxed text-white/85">{tmdb.overview}</p>}
 
           {movie.actors?.length > 0 && (
-            <div className="mb-6">
-              <p className="text-gray-500 text-xs uppercase tracking-wide mb-3">Cast</p>
-              <div className="flex gap-4 overflow-x-auto pb-2" style={{ scrollbarWidth: 'none' }}>
-                {movie.actors.slice(0, 10).map((a) => (
-                  <ActorCard key={a.name} actor={a} />
-                ))}
+            <section className="mt-7">
+              <h3 className="mb-3 text-xs font-semibold uppercase tracking-widest text-faint">Cast</h3>
+              <div className="-mx-1 flex gap-3 overflow-x-auto px-1 py-1 no-scrollbar">
+                {movie.actors.slice(0, 10).map((actor, i) => <ActorCard key={`${actor.name}-${i}`} actor={actor} />)}
               </div>
-            </div>
+            </section>
           )}
 
-          <div className="flex gap-3">
+          <div className="mt-7 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => toggle(movie)}
+              aria-pressed={saved}
+              className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition ${saved ? 'bg-accent text-white hover:bg-accent-strong' : 'bg-white text-black hover:bg-white/85'}`}
+            >
+              <Icon name={saved ? 'check' : 'heart'} size={17} /> {saved ? 'In My List' : 'Add to My List'}
+            </button>
             <a
-              href={`https://www.google.com/search?q=watch+${encodeURIComponent(movie.title)}+${movie.releaseYear ?? ''}`}
+              href={whereToWatch}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded font-semibold text-sm transition hover:opacity-80"
-              style={{ background: '#E50914', color: 'white' }}
+              className="inline-flex items-center gap-2 rounded-lg bg-raised px-5 py-2.5 text-sm font-semibold text-white ring-1 ring-white/10 transition hover:bg-line"
             >
-              ▶ Watch
+              Where to watch <Icon name="external" size={15} />
             </a>
-            <button
-              onClick={() => toggle(movie)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded font-semibold text-sm transition hover:opacity-80"
-              style={{ background: saved ? '#E50914' : '#2a2a2a', color: 'white' }}
-            >
-              {saved ? '♥ Saved' : '♡ Save'}
-            </button>
+            {onRemove && (
+              <button
+                type="button"
+                onClick={() => { onRemove(movie.id); onClose() }}
+                className="inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold text-muted transition hover:bg-raised hover:text-white"
+              >
+                <Icon name="trash" size={16} /> Remove
+              </button>
+            )}
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

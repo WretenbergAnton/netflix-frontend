@@ -1,80 +1,78 @@
 import { useState } from 'react'
 import { useTMDB } from '../hooks/useTMDB.js'
+import { useInView } from '../hooks/useInView.js'
 import { useFavoritesContext } from '../context/FavoritesContext.jsx'
 import MovieModal from './MovieModal.jsx'
+import Poster from './Poster.jsx'
+import Icon from './Icon.jsx'
 
-const COLORS = ['#1a1a2e', '#16213e', '#0f3460', '#1b1b2f', '#192a56', '#2c3e50', '#1a0a2e', '#0d1b2a']
-
-// A poster card that scales on hover, shows details and a save button, and opens the movie modal on click
-export default function MovieCard({ movie }) {
-  const [hovered, setHovered] = useState(false)
+// A poster card. Hovering or focusing it reveals rating, year and genres, and a click opens the
+// detail view. The poster is only looked up once the card is close to being visible, so a page
+// with hundreds of cards does not ask TMDB about all of them at once.
+// `fluid` lets the card fill its grid cell instead of keeping the fixed width used in rows.
+export default function MovieCard({ movie, onRemove, fluid = false }) {
   const [open, setOpen] = useState(false)
-  const tmdb = useTMDB(movie.title, movie.releaseYear)
-  const bg = COLORS[movie.id % COLORS.length]
+  const [ref, seen] = useInView()
+  const tmdb = useTMDB(movie.title, movie.releaseYear, seen)
   const { toggle, isSaved } = useFavoritesContext()
+
   const saved = isSaved(movie.id)
+  const score = tmdb?.rating ?? movie.voteAverage
+  const genres = movie.genres?.slice(0, 2).map((g) => g.name).join(' · ')
 
   return (
-    <>
-      <div
+    <div ref={ref} className={`group relative flex-shrink-0 snap-start ${fluid ? 'w-full' : 'w-[132px] sm:w-[188px]'}`}>
+      <button
+        type="button"
         onClick={() => setOpen(true)}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        className="relative flex-shrink-0 rounded-md cursor-pointer transition-transform duration-200 overflow-hidden w-[120px] h-[180px] sm:w-[200px] sm:h-[300px]"
-        style={{ transform: hovered ? 'scale(1.06)' : 'scale(1)', zIndex: hovered ? 10 : 1 }}
+        className="relative block aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface text-left ring-1 ring-white/10 transition duration-300 ease-soft group-hover:-translate-y-1.5 group-hover:shadow-2xl group-hover:shadow-black/70 group-hover:ring-white/35"
       >
-        {tmdb?.poster ? (
-          <img src={tmdb.poster} alt={movie.title} className="w-full h-full object-cover" loading="lazy" />
-        ) : (
-          <div className="w-full h-full" style={{ background: bg }} />
-        )}
+        <Poster src={tmdb?.poster} title={movie.title} />
+        <span className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/5 to-transparent" />
+        <span className="absolute inset-0 bg-black/45 opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-within:opacity-100" />
 
-        <div className="absolute inset-0"
-          style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.75) 0%, transparent 55%)' }} />
+        <span className="absolute inset-x-0 bottom-0 block p-3">
+          <span className="text-sm font-semibold leading-tight text-white line-clamp-2">{movie.title}</span>
+          {/* Extra details slide open below the title */}
+          <span className="grid grid-rows-[0fr] transition-[grid-template-rows] duration-300 ease-soft group-hover:grid-rows-[1fr] group-focus-within:grid-rows-[1fr]">
+            <span className="block overflow-hidden">
+              <span className="flex items-center gap-2 pt-1.5 text-xs text-white/80">
+                {score != null && (
+                  <span className="flex items-center gap-1 font-semibold text-gold">
+                    <Icon name="star" size={12} /> {score.toFixed(1)}
+                  </span>
+                )}
+                {movie.releaseYear && <span>{movie.releaseYear}</span>}
+              </span>
+              {genres && <span className="block truncate pt-0.5 text-xs text-white/60">{genres}</span>}
+            </span>
+          </span>
+        </span>
+      </button>
 
-        {/* Heart — always visible when saved */}
-        {saved && !hovered && (
-          <button
-            onClick={(e) => { e.stopPropagation(); toggle(movie) }}
-            className="absolute top-2 right-2 w-7 h-7 flex items-center justify-center rounded-full"
-            style={{ background: 'rgba(0,0,0,0.6)', color: '#E50914', fontSize: 15 }}
-          >♥</button>
-        )}
+      {/* Save to My List: always shown once saved, otherwise on hover or keyboard focus */}
+      <button
+        type="button"
+        onClick={() => toggle(movie)}
+        aria-pressed={saved}
+        aria-label={saved ? `Remove ${movie.title} from My List` : `Add ${movie.title} to My List`}
+        className={`absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/65 backdrop-blur-md transition duration-300 ease-soft hover:scale-110 hover:bg-black/85 group-hover:-translate-y-1.5 ${saved ? 'text-accent-strong' : 'text-white opacity-0 focus-visible:opacity-100 group-hover:opacity-100'}`}
+      >
+        <Icon name="heart" size={15} filled={saved} />
+      </button>
 
-        {/* Title at bottom — hidden on hover */}
-        {!hovered && (
-          <div className="absolute bottom-0 left-0 right-0 p-3">
-            <p className="text-white text-sm font-semibold leading-tight line-clamp-1">{movie.title}</p>
-          </div>
-        )}
+      {onRemove && (
+        <button
+          type="button"
+          onClick={() => onRemove(movie.id)}
+          aria-label={`Remove ${movie.title} from My Movies`}
+          className="absolute left-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white opacity-0 backdrop-blur-md transition duration-300 ease-soft hover:scale-110 hover:bg-black/85 focus-visible:opacity-100 group-hover:-translate-y-1.5 group-hover:opacity-100"
+        >
+          <Icon name="trash" size={14} />
+        </button>
+      )}
 
-        {hovered && (
-          <div className="absolute inset-0 p-3 flex flex-col justify-between"
-            style={{ background: 'rgba(0,0,0,0.72)' }}>
-            <div className="flex justify-between items-start gap-2">
-              <p className="text-white text-sm font-semibold leading-tight line-clamp-2">{movie.title}</p>
-              <button
-                onClick={(e) => { e.stopPropagation(); toggle(movie) }}
-                className="flex-shrink-0 w-7 h-7 flex items-center justify-center rounded-full transition"
-                style={{ background: 'rgba(0,0,0,0.6)', color: saved ? '#E50914' : 'white', fontSize: 15 }}
-              >
-                {saved ? '♥' : '♡'}
-              </button>
-            </div>
-            <div>
-              <p className="text-yellow-400 text-xs font-bold">★ {tmdb?.rating?.toFixed(1) ?? '—'}</p>
-              <p className="text-gray-300 text-xs mt-0.5">{movie.releaseYear} · {movie.rating || 'NR'}</p>
-              <div className="flex flex-wrap gap-1 mt-1">
-                {movie.genres?.slice(0, 2).map((g) => (
-                  <span key={g.name} className="text-xs text-gray-400">{g.name}</span>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {open && <MovieModal movie={movie} onClose={() => setOpen(false)} />}
-    </>
+      {open && <MovieModal movie={movie} onClose={() => setOpen(false)} onRemove={onRemove} />}
+    </div>
   )
 }
