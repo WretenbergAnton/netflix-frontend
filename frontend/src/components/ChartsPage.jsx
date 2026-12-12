@@ -1,177 +1,294 @@
-import { useEffect, useState } from 'react'
-import { useApolloClient } from '@apollo/client/react'
-import { gql } from '@apollo/client'
-import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Filler, Title, Tooltip, Legend } from 'chart.js'
+import { useMemo } from 'react'
+import { useQuery } from '@apollo/client/react'
+import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, PointElement, LineElement, Filler, Tooltip } from 'chart.js'
 import { Bar, Line } from 'react-chartjs-2'
+import { MOVIES_FOR_STATS } from '../graphql/queries.js'
+import { HIDDEN_GENRES } from '../genres.js'
 
-ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Filler, Title, Tooltip, Legend)
+ChartJS.register(CategoryScale, LinearScale, BarElement, PointElement, LineElement, Filler, Tooltip)
 
-const QUERY = gql`
-  query Charts($limit: Int, $offset: Int) {
-    movies(limit: $limit, offset: $offset) {
-      totalCount
-      movies { id title releaseYear popularity genres { name } }
-    }
-  }
-`
+// The statistics are based on the first three pages of 1,000 movies
+const PAGE_SIZE = 1000
+const PAGES = [0, 1, 2]
 
-const baseOptions = {
-  responsive: true,
-  plugins: { legend: { display: false }, tooltip: { backgroundColor: '#1a1a1a', titleColor: '#fff', bodyColor: '#ccc' } },
-  scales: {
-    x: { ticks: { color: '#888', font: { size: 12 } }, grid: { color: '#242424' } },
-    y: { ticks: { color: '#888', font: { size: 12 } }, grid: { color: '#242424' } },
+// The data set covers these years. Older or later titles that users have added are left out of the release chart.
+const FIRST_YEAR = 2010
+const LAST_YEAR = 2025
+
+// Chart.js draws on a canvas and cannot use the Tailwind classes, so the design tokens
+// from index.css are repeated here
+const COLOR = {
+  series: '#e50914',
+  seriesHover: '#ff2f3a',
+  wash: 'rgba(229, 9, 20, 0.1)',
+  surface: '#15151b',
+  text: '#a8a8b3',
+  strong: '#ffffff',
+  grid: 'rgba(255, 255, 255, 0.07)',
+}
+const FONT = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif'
+
+// Writes each bar's value just past its end, which makes a value axis unnecessary
+const valueLabels = {
+  id: 'valueLabels',
+  afterDatasetsDraw(chart) {
+    const { ctx } = chart
+    ctx.save()
+    ctx.fillStyle = COLOR.text
+    ctx.font = `600 12px ${FONT}`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    chart.getDatasetMeta(0).data.forEach((bar, i) => {
+      ctx.fillText(chart.data.datasets[0].data[i].toLocaleString('en-US'), bar.x + 8, bar.y)
+    })
+    ctx.restore()
   },
 }
 
-function ChartCard({ title, children }) {
+// Draws a vertical hairline through the year the pointer is closest to
+const crosshair = {
+  id: 'crosshair',
+  beforeDatasetsDraw(chart) {
+    const [active] = chart.tooltip?.getActiveElements() ?? []
+    if (!active) return
+    const { ctx, chartArea } = chart
+    ctx.save()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(active.element.x, chartArea.top)
+    ctx.lineTo(active.element.x, chartArea.bottom)
+    ctx.stroke()
+    ctx.restore()
+  },
+}
+
+// Tooltip with the value first and no colour box (each chart has a single series)
+function tooltip(unit) {
+  return {
+    backgroundColor: '#20202a',
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderWidth: 1,
+    padding: 12,
+    cornerRadius: 10,
+    displayColors: false,
+    titleColor: COLOR.text,
+    titleFont: { family: FONT, size: 12, weight: '500' },
+    bodyColor: COLOR.strong,
+    bodyFont: { family: FONT, size: 14, weight: '600' },
+    callbacks: { label: (item) => `${item.raw.toLocaleString('en-US')} ${unit}` },
+  }
+}
+
+// Options for a ranked list of thin horizontal bars, labelled with their values
+// `onPick(index)` makes the bars clickable; `canPick(index)` can exclude some of them
+function rankedBars({ unit, onPick, canPick = () => true }) {
+  return {
+    indexAxis: 'y',
+    responsive: true,
+    maintainAspectRatio: false,
+    layout: { padding: { right: 56 } },
+    // The whole row answers to the pointer, not only the painted bar
+    interaction: { mode: 'nearest', axis: 'y', intersect: false },
+    plugins: { legend: { display: false }, tooltip: tooltip(unit) },
+    scales: {
+      x: { display: false, beginAtZero: true },
+      y: {
+        grid: { display: false },
+        border: { color: COLOR.grid },
+        ticks: { color: COLOR.text, font: { family: FONT, size: 12 }, crossAlign: 'far' },
+      },
+    },
+    onClick: (_, elements) => { if (onPick && elements[0] && canPick(elements[0].index)) onPick(elements[0].index) },
+    onHover: (event, elements) => {
+      if (onPick) event.native.target.style.cursor = elements[0] && canPick(elements[0].index) ? 'pointer' : 'default'
+    },
+  }
+}
+
+const barStyle = {
+  backgroundColor: COLOR.series,
+  hoverBackgroundColor: COLOR.seriesHover,
+  maxBarThickness: 22,
+  borderRadius: 4,
+}
+
+const lineOptions = {
+  responsive: true,
+  maintainAspectRatio: false,
+  interaction: { mode: 'index', intersect: false },
+  plugins: { legend: { display: false }, tooltip: tooltip('movies') },
+  scales: {
+    x: {
+      grid: { display: false },
+      border: { color: COLOR.grid },
+      ticks: { color: COLOR.text, font: { family: FONT, size: 12 }, maxTicksLimit: 12, maxRotation: 0 },
+    },
+    y: {
+      beginAtZero: true,
+      grid: { color: COLOR.grid },
+      border: { display: false },
+      ticks: { color: COLOR.text, font: { family: FONT, size: 12 }, maxTicksLimit: 5 },
+    },
+  },
+}
+
+// The same numbers as a table, for screen readers (it sits inside the chart's canvas)
+function DataTable({ caption, columns, rows }) {
   return (
-    <div className="rounded-2xl p-6" style={{ background: '#181818', border: '1px solid #242424' }}>
-      <h3 className="text-white font-semibold text-base mb-6">{title}</h3>
-      {children}
+    <table>
+      <caption>{caption}</caption>
+      <thead><tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+      <tbody>{rows.map(([label, value]) => <tr key={label}><th scope="row">{label}</th><td>{value}</td></tr>)}</tbody>
+    </table>
+  )
+}
+
+function ChartCard({ title, note, className = '', children }) {
+  return (
+    <section className={`rounded-2xl bg-surface p-5 ring-1 ring-white/10 sm:p-6 ${className}`}>
+      <h2 className="text-base font-semibold text-white">{title}</h2>
+      {note && <p className="mt-1 text-sm text-muted">{note}</p>}
+      <div className="mt-5">{children}</div>
+    </section>
+  )
+}
+
+function Stat({ label, value }) {
+  return (
+    <div className="rounded-2xl bg-surface p-5 ring-1 ring-white/10">
+      <p className="text-xs font-semibold uppercase tracking-widest text-faint">{label}</p>
+      <p className="mt-2 truncate text-2xl font-bold tracking-tight text-white sm:text-3xl">{value}</p>
     </div>
   )
 }
 
+const shorten = (title) => (title.length > 24 ? `${title.slice(0, 23)}…` : title)
+
+// Statistics page: key numbers, releases per year, the biggest genres and the most popular movies
 export default function ChartsPage({ onGenreClick }) {
-  const client = useApolloClient()
-  const [movies, setMovies] = useState([])
-  const [error, setError] = useState(null)
+  const first = useQuery(MOVIES_FOR_STATS, { variables: { limit: PAGE_SIZE, offset: PAGES[0] * PAGE_SIZE } })
+  const second = useQuery(MOVIES_FOR_STATS, { variables: { limit: PAGE_SIZE, offset: PAGES[1] * PAGE_SIZE } })
+  const third = useQuery(MOVIES_FOR_STATS, { variables: { limit: PAGE_SIZE, offset: PAGES[2] * PAGE_SIZE } })
 
-  useEffect(() => {
-    // Fetch 3 pages of 1000 = 3000 movies, enough for representative statistics
-    async function load() {
-      const pages = await Promise.all(
-        [0, 1, 2].map((i) =>
-          client.query({ query: QUERY, variables: { limit: 1000, offset: i * 1000 } })
-            .then((r) => r.data?.movies?.movies ?? [])
-        )
-      )
-      setMovies(pages.flat())
-    }
-    load().catch(() => setError('Could not load statistics. Please try again.'))
-  }, [client])
+  const stats = useMemo(() => {
+    if (!first.data || !second.data || !third.data) return null
+    const movies = [first.data, second.data, third.data].flatMap((d) => d.movies.movies)
 
-  if (error) return (
-    <div className="px-12 pt-32 text-red-400 text-sm">{error}</div>
-  )
+    const genreCount = {}
+    movies.forEach((m) => m.genres.forEach((g) => { genreCount[g.name] = (genreCount[g.name] ?? 0) + 1 }))
+    const genres = Object.entries(genreCount).sort((a, b) => b[1] - a[1]).slice(0, 10)
 
-  if (movies.length === 0) return (
-    <div className="px-12 pt-32 text-gray-500 text-sm">Loading stats...</div>
-  )
+    const yearCount = {}
+    movies.forEach((m) => {
+      if (!m.releaseYear || m.releaseYear < FIRST_YEAR || m.releaseYear > LAST_YEAR) return
+      yearCount[m.releaseYear] = (yearCount[m.releaseYear] ?? 0) + 1
+    })
+    // Every year in the range gets a point, also a year without movies
+    const years = []
+    for (let year = FIRST_YEAR; year <= LAST_YEAR; year++) years.push([String(year), yearCount[year] ?? 0])
+    const peak = years.reduce((best, year) => (year[1] > best[1] ? year : best), ['–', 0])
 
-  // Genre distribution
-  const genreCount = {}
-  movies.forEach((m) => m.genres.forEach((g) => { genreCount[g.name] = (genreCount[g.name] ?? 0) + 1 }))
-  const topGenres = Object.entries(genreCount).sort((a, b) => b[1] - a[1]).slice(0, 10)
+    const popular = [...movies]
+      .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
+      .slice(0, 10)
+      .map((m) => [m.title, Math.round(m.popularity ?? 0)])
 
-  const genreData = {
-    labels: topGenres.map(([g]) => g),
-    datasets: [{
-      data: topGenres.map(([, c]) => c),
-      backgroundColor: ['#E50914','#f5a623','#7ed321','#4a90e2','#9b59b6','#1abc9c','#e67e22','#e74c3c','#3498db','#2ecc71'],
-      borderRadius: 6,
-      borderSkipped: false,
-    }],
+    return { count: movies.length, total: first.data.movies.totalCount, genres, years, peak, popular }
+  }, [first.data, second.data, third.data])
+
+  const page = 'px-4 pb-16 pt-24 sm:px-12 sm:pt-32'
+
+  if (first.error || second.error || third.error) {
+    return <main className={page}><p className="text-sm text-accent-strong" role="alert">Could not load statistics. Please try again.</p></main>
   }
 
-  // Movies per year (line)
-  const yearCount = {}
-  movies.forEach((m) => {
-    if (!m.releaseYear || m.releaseYear < 1980 || m.releaseYear > 2024) return
-    yearCount[m.releaseYear] = (yearCount[m.releaseYear] ?? 0) + 1
-  })
-  const years = Object.entries(yearCount).sort((a, b) => a[0] - b[0])
-
-  const yearData = {
-    labels: years.map(([y]) => y),
-    datasets: [{
-      label: 'Movies',
-      data: years.map(([, c]) => c),
-      borderColor: '#E50914',
-      backgroundColor: 'rgba(229,9,20,0.15)',
-      fill: true,
-      tension: 0.4,
-      pointRadius: 2,
-      pointHoverRadius: 5,
-      pointBackgroundColor: '#E50914',
-      borderWidth: 2,
-    }],
+  if (!stats) {
+    return (
+      <main className={page} aria-busy="true">
+        <h1 className="text-3xl font-bold tracking-tight text-white">Statistics</h1>
+        <p className="mb-8 mt-2 text-sm text-muted" role="status">Loading statistics…</p>
+        <div className="grid max-w-7xl grid-cols-2 gap-4 lg:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => <div key={i} className="h-24 rounded-2xl skeleton" />)}
+          <div className="col-span-2 h-80 rounded-2xl skeleton lg:col-span-4" />
+        </div>
+      </main>
+    )
   }
 
-  // Top 10 most popular
-  const top10 = [...movies].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0)).slice(0, 10)
-
-  const popularData = {
-    labels: top10.map((m) => m.title.length > 22 ? m.title.slice(0, 22) + '…' : m.title),
-    datasets: [{
-      data: top10.map((m) => Math.round(m.popularity ?? 0)),
-      backgroundColor: top10.map((_, i) => i === 0 ? '#E50914' : '#4a90e2'),
-      borderRadius: 6,
-      borderSkipped: false,
-    }],
-  }
+  const { count, total, genres, years, peak, popular } = stats
 
   return (
-    <div className="px-4 sm:px-12 pb-16 pt-20 sm:pt-32">
-      <h2 className="text-white text-2xl font-bold mb-2">Statistics</h2>
-      <p className="text-gray-500 text-sm mb-10">Based on {movies.length} movies</p>
+    <main className={page}>
+      <h1 className="text-3xl font-bold tracking-tight text-white">Statistics</h1>
+      <p className="mb-8 mt-2 text-sm text-muted">
+        Based on the {count.toLocaleString('en-US')} highest-rated of the catalogue’s {total.toLocaleString('en-US')} movies
+      </p>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-6" style={{ maxWidth: 1100 }}>
-        {/* Top genres — full width */}
-        <div className="col-span-2">
-          <ChartCard title="Top 10 Genres — click a bar to browse that genre">
-            <div style={{ height: 280 }}>
-              <Bar
-                data={genreData}
-                options={{
-                  ...baseOptions,
-                  maintainAspectRatio: false,
-                  cursor: 'pointer',
-                  onClick: (_, elements) => {
-                    if (elements[0]) onGenreClick?.(topGenres[elements[0].index][0])
-                  },
-                }}
-              />
-            </div>
-          </ChartCard>
-        </div>
+      <div className="grid max-w-7xl grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stat label="In the catalogue" value={total.toLocaleString('en-US')} />
+        <Stat label="Analysed here" value={count.toLocaleString('en-US')} />
+        <Stat label="Biggest genre" value={genres[0]?.[0] ?? '–'} />
+        <Stat label="Busiest year" value={peak[0]} />
 
-        {/* Movies per year — full width line chart */}
-        <div className="col-span-2">
-          <ChartCard title="Movies Released per Year">
-            <div style={{ height: 280 }}>
-              <Line data={yearData} options={{
-                ...baseOptions,
-                maintainAspectRatio: false,
-                plugins: { ...baseOptions.plugins, legend: { display: false } },
-                scales: {
-                  x: { ticks: { color: '#888', maxTicksLimit: 15 }, grid: { color: '#242424' } },
-                  y: { ticks: { color: '#888' }, grid: { color: '#242424' }, beginAtZero: false },
-                },
-              }} />
-            </div>
-          </ChartCard>
-        </div>
-
-        {/* Top 10 popular — horizontal */}
-        <ChartCard title="Top 10 Most Popular">
-          <div style={{ height: 260 }}>
-            <Bar
-              data={popularData}
-              options={{
-                ...baseOptions,
-                indexAxis: 'y',
-                maintainAspectRatio: false,
-                scales: {
-                  x: { ticks: { color: '#888' }, grid: { color: '#242424' } },
-                  y: { ticks: { color: '#ccc', font: { size: 11 } }, grid: { display: false } },
-                },
+        <ChartCard title="Movies released per year" note={`${FIRST_YEAR}–${LAST_YEAR}`} className="col-span-2 lg:col-span-4">
+          <div className="h-64 sm:h-72">
+            <Line
+              role="img"
+              aria-label={`Line chart of movies released per year, ${FIRST_YEAR} to ${LAST_YEAR}`}
+              fallbackContent={<DataTable caption="Movies released per year" columns={['Year', 'Movies']} rows={years} />}
+              plugins={[crosshair]}
+              options={lineOptions}
+              data={{
+                labels: years.map(([year]) => year),
+                datasets: [{
+                  data: years.map(([, n]) => n),
+                  borderColor: COLOR.series,
+                  borderWidth: 2,
+                  backgroundColor: COLOR.wash,
+                  fill: true,
+                  pointRadius: 0,
+                  pointHoverRadius: 5,
+                  pointHoverBackgroundColor: COLOR.series,
+                  pointHoverBorderColor: COLOR.surface,
+                  pointHoverBorderWidth: 2,
+                }],
               }}
             />
           </div>
         </ChartCard>
+
+        <ChartCard title="Top 10 genres" note="Click a bar to browse that genre" className="col-span-2">
+          <div className="h-[22rem]">
+            <Bar
+              role="img"
+              aria-label="Bar chart of the ten most common genres"
+              fallbackContent={<DataTable caption="Top 10 genres" columns={['Genre', 'Movies']} rows={genres} />}
+              plugins={[valueLabels]}
+              options={rankedBars({
+                unit: 'movies',
+                onPick: (i) => onGenreClick?.(genres[i][0]),
+                // A genre without a row on the home page has nothing to open
+                canPick: (i) => !HIDDEN_GENRES.includes(genres[i][0]),
+              })}
+              data={{ labels: genres.map(([name]) => name), datasets: [{ data: genres.map(([, n]) => n), ...barStyle }] }}
+            />
+          </div>
+        </ChartCard>
+
+        <ChartCard title="Top 10 most popular" note="Popularity score" className="col-span-2">
+          <div className="h-[22rem]">
+            <Bar
+              role="img"
+              aria-label="Bar chart of the ten most popular movies"
+              fallbackContent={<DataTable caption="Top 10 most popular movies" columns={['Movie', 'Popularity']} rows={popular} />}
+              plugins={[valueLabels]}
+              options={rankedBars({ unit: 'popularity' })}
+              data={{ labels: popular.map(([title]) => shorten(title)), datasets: [{ data: popular.map(([, n]) => n), ...barStyle }] }}
+            />
+          </div>
+        </ChartCard>
       </div>
-    </div>
+    </main>
   )
 }
