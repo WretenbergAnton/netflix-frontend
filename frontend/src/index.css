@@ -1,1 +1,86 @@
 @import "tailwindcss";
+
+/* Design tokens: every colour, font and animation in the app is defined here */
+@theme {
+  --color-ink: #0b0b0f;
+  --color-surface: #15151b;
+  --color-raised: #20202a;
+  --color-line: #2c2c38;
+  --color-muted: #a8a8b3;
+  --color-faint: #8b8b97;
+  --color-accent: #e50914;
+  --color-accent-strong: #ff2f3a;
+  --color-gold: #f5c518;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-fade: fade 0.2s ease-out both;
+  --animate-rise: rise 0.32s var(--ease-soft) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+
+  @keyframes fade {
+    from { opacity: 0; }
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(18px) scale(0.98); }
+  }
+  @keyframes shimmer {
+    to { background-position: -200% 0; }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-ink);
+  }
+
+  body {
+    background: var(--color-ink);
+    color: white;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(:disabled),
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid white;
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-accent) 65%, transparent);
+  }
+}
+
+/* Scrollable rows keep their scrolling but hide the bar */
+@utility no-scrollbar {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Placeholder surface with a slow light sweep, shown while something loads */
+@utility skeleton {
+  background: linear-gradient(100deg, var(--color-surface) 40%, var(--color-raised) 50%, var(--color-surface) 60%);
+  background-size: 200% 100%;
+  animation: var(--animate-shimmer);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
